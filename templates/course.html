@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block title %}{{ course.name }}{% endblock %}
+{% block content %}
+<div class="row between">
+  <h1>{{ course.name }}</h1>
+  <a class="btn ghost" href="{{ url_for('export_csv', cid=course.course_id) }}">Export CSV</a>
+</div>
+
+<section class="card">
+  <h2>Start a session</h2>
+  <form method="post" action="{{ url_for('start_session', cid=course.course_id) }}" class="row wrapgap">
+    <input name="title" placeholder="Week 12 lecture">
+    <label class="inline">Late after
+      <input type="number" name="late_after_min" value="10" min="0" max="180" class="num"> min
+    </label>
+    <button>Start &amp; show QR</button>
+  </form>
+</section>
+
+<section class="card">
+  <h2>Sessions</h2>
+  <table>
+    <thead><tr><th>Session</th><th>Started</th><th>Present</th><th>Late</th><th>Absent</th><th></th></tr></thead>
+    <tbody>
+    {% for s in summary %}
+      <tr>
+        <td>{{ s.title }} <code>{{ s.session_id }}</code></td>
+        <td>{{ s.start_ts|datetime }}</td>
+        <td>{{ s.present }}</td>
+        <td>{{ s.late }}</td>
+        <td>{{ s.absent if s.absent is not none else '—' }}</td>
+        <td>{% if s.closed %}<span class="pill">closed</span>{% else %}<a href="{{ url_for('live_page', sid=s.session_id) }}" class="pill live">● live</a>{% endif %}</td>
+      </tr>
+    {% else %}
+      <tr><td colspan="6" class="muted">No sessions yet.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+
+<section class="card">
+  <h2>Students</h2>
+  <table>
+    <thead><tr><th>ID</th><th>Name</th>
+      {% for s in sessions %}<th title="{{ s.title }}">S{{ loop.index }}</th>{% endfor %}
+      <th>Rate</th></tr></thead>
+    <tbody>
+    {% for st in students %}
+      <tr class="{{ 'warn' if sessions and st.rate < 80 else '' }}">
+        <td><code>{{ st.student_id }}</code></td>
+        <td>{{ st.name }}</td>
+        {% for s in sessions %}
+          {% set m = st.marks.get(s.session_id) %}
+          <td class="mark {{ m or 'absent' }}">{{ 'P' if m == 'on-time' else ('L' if m == 'late' else '·') }}</td>
+        {% endfor %}
+        <td>{{ '%.0f'|format(st.rate) }}%</td>
+      </tr>
+    {% else %}
+      <tr><td colspan="3" class="muted">No students yet.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <p class="muted small">P = on time · L = late · · = absent. Rows under 80% are highlighted.</p>
+</section>
+{% endblock %}

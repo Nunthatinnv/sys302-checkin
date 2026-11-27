@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Dashboard{% endblock %}
+{% block content %}
+<h1>Courses</h1>
+<div class="grid">
+  {% for c in courses %}
+  <a class="card course" href="{{ url_for('course_page', cid=c.course_id) }}">
+    <h3>{{ c.name }}</h3>
+    <p class="muted">{{ c.roster_size }} students · {{ c.session_count }} sessions</p>
+    {% if c.open_sessions %}<span class="pill live">● {{ c.open_sessions|length }} live</span>{% endif %}
+  </a>
+  {% else %}
+  <p class="muted">No courses yet. Create one below.</p>
+  {% endfor %}
+</div>
+
+<section class="card">
+  <h2>New course</h2>
+  <form method="post" action="{{ url_for('create_course') }}" class="stack">
+    <label>Course name
+      <input name="name" placeholder="SYS-302 Cloud Computing" required>
+    </label>
+    <label>Roster <span class="muted">(optional, one student per line: <code>ID,Name</code>. Leave empty to accept any ID.)</span>
+      <textarea name="roster" rows="6" placeholder="65010001,Somchai Jaidee&#10;65010002,Suda Rakdee"></textarea>
+    </label>
+    <button>Create course</button>
+  </form>
+</section>
+{% endblock %}

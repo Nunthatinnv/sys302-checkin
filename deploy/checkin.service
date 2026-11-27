@@ -1,0 +1,15 @@
+[Unit]
+Description=CheckIn attendance web app (gunicorn)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+EnvironmentFile=/etc/checkin.env
+WorkingDirectory=/opt/app
+ExecStart=/opt/venv/bin/gunicorn --workers 3 --bind 0.0.0.0:5000 --access-logfile - app:app
+Restart=always
+RestartSec=3
+User=ec2-user
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,87 @@
+{% extends "base.html" %}
+{% block title %}Live · {{ s.title }}{% endblock %}
+{% block main_class %}wide{% endblock %}
+{% block content %}
+<div class="row between">
+  <div>
+    <h1>{{ s.title }}</h1>
+    <p class="muted">{{ course.name }} · session <code>{{ s.session_id }}</code> · late after {{ s.late_after_min }} min</p>
+  </div>
+  <form method="post" action="{{ url_for('close_session', sid=s.session_id) }}">
+    <button class="danger">Close check-in</button>
+  </form>
+</div>
+
+<div class="live-grid">
+  <section class="card qr-card">
+    <img id="qr" alt="QR code" width="320" height="320">
+    <div class="code" id="code">······</div>
+    <div class="bar"><div id="bar"></div></div>
+    <p class="muted small">Or open <b id="host"></b> and enter session <b>{{ s.session_id }}</b> + code</p>
+  </section>
+
+  <section>
+    <div class="stats">
+      <div class="stat"><span id="present">0</span><label>present</label></div>
+      <div class="stat good"><span id="on_time">0</span><label>on time</label></div>
+      <div class="stat warn"><span id="late">0</span><label>late</label></div>
+      <div class="stat bad"><span id="absent">–</span><label>absent</label></div>
+    </div>
+    <div class="card">
+      <h2>Arrivals</h2>
+      <table>
+        <thead><tr><th>Time</th><th>ID</th><th>Name</th><th>Status</th><th>Server</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+    <div class="card" id="absent-card" hidden>
+      <h2>Not yet here</h2>
+      <div id="absent-list" class="chips"></div>
+    </div>
+    <p class="muted small">Dashboard data served by <code id="srv">–</code></p>
+  </section>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const API = "{{ url_for('live_api', sid=s.session_id) }}";
+const STEP = {{ step }};
+document.getElementById("host").textContent = location.host;
+const esc = (t) => String(t ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const clock = (ts) => new Date(ts * 1000).toLocaleTimeString();
+let lastCode = null, left = STEP;
+
+async function refresh() {
+  try {
+    const r = await fetch(API, {credentials: "same-origin"});
+    if (!r.ok) return;
+    const d = await r.json();
+    if (d.code !== lastCode) {
+      document.getElementById("qr").src = d.qr;
+      document.getElementById("code").textContent = d.code;
+      lastCode = d.code;
+    }
+    left = d.seconds_left;
+    for (const k of ["present", "on_time", "late"]) document.getElementById(k).textContent = d.counts[k];
+    document.getElementById("absent").textContent = d.counts.roster ? d.counts.absent : "–";
+    document.getElementById("rows").innerHTML = d.checkins.map(c =>
+      `<tr><td>${clock(c.ts)}</td><td><code>${esc(c.student_id)}</code></td><td>${esc(c.name)}</td>
+       <td><span class="pill ${c.status === 'late' ? 'warn' : 'good'}">${c.status}</span></td>
+       <td class="small muted">${esc(c.served_by)} · ${esc(c.az)}</td></tr>`).join("");
+    const ac = document.getElementById("absent-card");
+    ac.hidden = !d.counts.roster;
+    document.getElementById("absent-list").innerHTML =
+      d.absent.map(a => `<span class="chip">${esc(a.student_id)} ${esc(a.name)}</span>`).join("");
+    document.getElementById("srv").textContent = `${d.instance} · ${d.az}`;
+    if (d.closed) document.getElementById("code").textContent = "CLOSED";
+  } catch (e) { /* keep last view; the next poll retries */ }
+}
+setInterval(() => {
+  left = Math.max(0, left - 0.25);
+  document.getElementById("bar").style.width = (left / STEP * 100) + "%";
+}, 250);
+refresh();
+setInterval(refresh, 2000);
+</script>
+{% endblock %}

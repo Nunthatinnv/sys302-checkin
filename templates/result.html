@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}
+<section class="card narrow center">
+  <div class="big-icon {{ 'good' if ok else 'bad' }}">{{ '✓' if ok else '✕' }}</div>
+  <h2>{{ title }}</h2>
+  <p>{{ detail }}</p>
+  {% if record and record.status == 'late' %}<p class="pill warn">late</p>{% endif %}
+  <p class="muted small">{{ course.name }} · {{ s.title }}</p>
+  {% if not ok %}<a class="btn ghost" href="{{ url_for('checkin_form', sid=s.session_id) }}">Try again</a>{% endif %}
+</section>
+{% endblock %}

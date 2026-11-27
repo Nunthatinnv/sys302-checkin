@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}Check in{% endblock %}
+{% block content %}
+<section class="card narrow">
+  <p class="muted">{{ course.name }}</p>
+  <h2>{{ s.title }}</h2>
+  {% if s.closed %}
+    <p class="alert bad">This check-in is closed.</p>
+  {% else %}
+  <form method="post" class="stack">
+    <label>Student ID
+      <input name="student_id" inputmode="numeric" autocomplete="off" required autofocus>
+    </label>
+    {% if not has_roster %}
+    <label>Name
+      <input name="name" autocomplete="name">
+    </label>
+    {% endif %}
+    <label>Code on screen
+      <input name="code" value="{{ code }}" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" required>
+    </label>
+    <button>Check in</button>
+  </form>
+  {% endif %}
+</section>
+{% endblock %}

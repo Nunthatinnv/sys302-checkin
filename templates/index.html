@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}Home{% endblock %}
+{% block content %}
+<section class="hero">
+  <h1>Class attendance in seconds</h1>
+  <p class="muted">Scan the QR code on the projector. Codes change every 30 seconds, so a photo of the code sent to a group chat stops working.</p>
+</section>
+<section class="card narrow">
+  <h2>Student check-in</h2>
+  <form method="post" action="{{ url_for('go') }}" class="stack">
+    <label>Session code
+      <input name="session_id" placeholder="e.g. K7Q2MX" maxlength="6" autocapitalize="characters" required>
+    </label>
+    <button>Continue</button>
+  </form>
+</section>
+{% endblock %}
