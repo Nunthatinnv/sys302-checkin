@@ -7,10 +7,19 @@
     <h1>{{ s.title }}</h1>
     <p class="muted">{{ course.name }} · session <code>{{ s.session_id }}</code> · late after {{ s.late_after_min }} min</p>
   </div>
-  <form method="post" action="{{ url_for('close_session', sid=s.session_id) }}">
-    <button class="danger">Close check-in</button>
-  </form>
+  <div class="row">
+    <button type="button" class="ghost-btn" id="spot-btn">🎲 Spot check</button>
+    <form method="post" action="{{ url_for('close_session', sid=s.session_id) }}">
+      <button class="danger">Close check-in</button>
+    </form>
+  </div>
 </div>
+
+<section class="card spot" id="spot" hidden>
+  <div class="row between"><h2>Spot check: please raise your hand</h2>
+    <button type="button" class="link" onclick="document.getElementById('spot').hidden=true">close</button></div>
+  <div id="spot-list" class="spot-list"></div>
+</section>
 
 <div class="live-grid">
   <section class="card qr-card">
@@ -83,5 +92,14 @@ setInterval(() => {
 }, 250);
 refresh();
 setInterval(refresh, 2000);
+
+document.getElementById("spot-btn").onclick = async () => {
+  const r = await fetch("{{ url_for('spot_check', sid=s.session_id) }}?n=3", {credentials: "same-origin"});
+  const d = await r.json();
+  document.getElementById("spot-list").innerHTML = d.students.length
+    ? d.students.map(x => `<div class="spot-name"><code>${esc(x.student_id)}</code> ${esc(x.name)}</div>`).join("")
+    : `<p class="muted">Nobody has checked in yet.</p>`;
+  document.getElementById("spot").hidden = false;
+};
 </script>
 {% endblock %}

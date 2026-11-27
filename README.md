@@ -7,7 +7,8 @@ A class attendance system with rotating QR codes, deployed on AWS (Learner Lab) 
 ## Features
 - **Teacher dashboard:** create courses with rosters and start a session. The live page shows the projector QR, real-time counts (present / on time / late / absent), the arrivals feed and a "not yet here" list.
 - **Rotating QR code:** the 6-digit code changes every 30 s, so a photo of the code sent to a group chat stops working quickly.
-- **Anti buddy-punching:** one check-in per student ID **and** per phone (device cookie) per session. Both writes happen atomically in one DynamoDB transaction.
+- **Device binding (anti buddy-punching):** a student ID's first check-in in a course pairs it with that phone (a random device token in the browser). After that the ID works only from that phone, and that phone only for that ID, until the lecturer resets the pair. The check-in and both bindings are written in one DynamoDB transaction.
+- **Spot check:** one click on the live page picks 3 random checked-in students for the lecturer to call out, to catch proxies.
 - **Roster checks and late detection:** IDs not on the roster are rejected. Check-ins after the "late after N min" cutoff are marked late.
 - **Course report:** per-student attendance rate (rows under 80% are highlighted), plus CSV export.
 - **Visible infrastructure:** every page footer shows the EC2 instance ID and AZ that served it.

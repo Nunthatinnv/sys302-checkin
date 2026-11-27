@@ -12,6 +12,7 @@ from __future__ import annotations
 import csv
 import io
 import os
+import random
 import re
 import socket
 import time
@@ -24,7 +25,7 @@ from flask import (Flask, Response, abort, jsonify, redirect, render_template,
                    request, session, url_for)
 
 from codes import STEP, current_code, seconds_left, verify_code
-from store import DuplicateCheckin, make_store
+from store import CheckinRejected, make_store
 
 
 def instance_info() -> tuple[str, str]:
@@ -111,6 +112,9 @@ def create_app(store=None) -> Flask:
             rate = (len(marks) / len(sessions) * 100) if sessions else 0
             students.append({"student_id": sid, "name": names[sid], "marks": marks,
                              "attended": len(marks), "rate": rate})
+        bindings = db.list_bindings(course["course_id"])
+        for st in students:
+            st["bound_at"] = (bindings.get(st["student_id"]) or {}).get("bound_at")
         return sessions, summary, students
 
     # ------------------------------------------------------------------ health / demo
@@ -224,6 +228,22 @@ def create_app(store=None) -> Flask:
         db.close_session(s["session_id"])
         return redirect(url_for("course_page", cid=s["course_id"]))
 
+    @app.post("/courses/<cid>/students/<student_id>/reset-device")
+    @teacher_required
+    def reset_device(cid, student_id):
+        db.get_course(cid) or abort(404)
+        db.reset_binding(cid, student_id)
+        return redirect(url_for("course_page", cid=cid) + "#students")
+
+    @app.get("/api/sessions/<sid>/spotcheck")
+    @teacher_required
+    def spot_check(sid):
+        s = session_or_404(sid)
+        rows = db.list_checkins(s["session_id"])
+        n = max(1, min(int(request.args.get("n", 3)), 10))
+        pick = random.sample(rows, min(n, len(rows)))
+        return jsonify(students=[{"student_id": r["student_id"], "name": r.get("name", "")} for r in pick])
+
     @app.get("/api/sessions/<sid>/live")
     @teacher_required
     def live_api(sid):
@@ -292,14 +312,21 @@ def create_app(store=None) -> Flask:
 
         now = int(time.time())
         status = "late" if now > s["start_ts"] + s["late_after_min"] * 60 else "on-time"
-        record = {"student_id": student_id, "name": roster.get(student_id) or name, "ts": now,
+        record = {"student_id": student_id, "course_id": s["course_id"],
+                  "name": roster.get(student_id) or name, "ts": now,
                   "status": status, "served_by": instance_id, "az": az}
         try:
             db.add_checkin(s["session_id"], record, device_id)
-        except DuplicateCheckin as e:
-            msg = ("This student ID has already checked in." if e.reason == "student"
-                   else "This phone was already used to check in someone else.")
-            return result(False, "Already checked in", msg, 409)
+        except CheckinRejected as e:
+            title, msg = {
+                "student": ("Already checked in", "This student ID has already checked in to this session."),
+                "bound_elsewhere": ("Registered to another device",
+                                    f"{student_id} is registered to a different phone for this course. "
+                                    "If you changed phones, ask your lecturer to reset your device."),
+                "device_taken": ("Device registered to another student",
+                                 "This phone is already registered to a different student in this course."),
+            }[e.reason]
+            return result(False, title, msg, 409)
         return result(True, "Checked in" if status == "on-time" else "Checked in (late)",
                       f"{record['name'] or student_id} · {time.strftime('%H:%M:%S', time.localtime(now))}",
                       record=record)

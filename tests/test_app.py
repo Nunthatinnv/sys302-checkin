@@ -7,7 +7,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app import create_app, parse_roster  # noqa: E402
 from codes import current_code, verify_code  # noqa: E402
-from store import DuplicateCheckin, MemoryStore  # noqa: E402
+from store import CheckinRejected, MemoryStore  # noqa: E402
 
 
 @pytest.fixture
@@ -75,8 +75,44 @@ def test_full_flow(ctx):
     csv_text = t.get(f"/courses/{course['course_id']}/export.csv").get_data(as_text=True)
     assert "6501,Ann,P,1,100" in csv_text and "6502,Ben,A,0,0" in csv_text
 
+    # spot check returns only checked-in students
+    spot = t.get(f"/api/sessions/{sid}/spotcheck?n=3").get_json()["students"]
+    assert [x["student_id"] for x in spot] == ["6501"]
+
     t.post(f"/sessions/{sid}/close")
     assert phone3.post(f"/c/{sid}", data={"student_id": "6502", "code": code}).status_code == 410
+
+
+def test_device_binding_across_sessions(ctx):
+    app, store = ctx
+    t = app.test_client()
+    login(t)
+    c = store.create_course("C", {"6501": "Ann", "6502": "Ben"})
+    cid = c["course_id"]
+    phone_a, phone_b = app.test_client(), app.test_client()
+
+    def checkin(phone, s, student):
+        phone.get(f"/c/{s['session_id']}")
+        return phone.post(f"/c/{s['session_id']}", data={"student_id": student, "code": current_code(s["secret"])})
+
+    s1 = store.create_session(cid, "W1", 10)
+    assert checkin(phone_a, s1, "6501").status_code == 200      # 6501 <-> phone A
+    s2 = store.create_session(cid, "W2", 10)
+    r = checkin(phone_b, s2, "6501")                             # friend's phone, Ann's ID
+    assert r.status_code == 409 and b"Registered to another device" in r.data
+    r = checkin(phone_a, s2, "6502")                             # Ann's phone, Ben's ID
+    assert r.status_code == 409 and b"Device registered to another student" in r.data
+    assert checkin(phone_a, s2, "6501").status_code == 200      # Ann, own phone: fine
+    assert checkin(phone_b, s2, "6502").status_code == 200      # Ben binds phone B
+
+    page = t.get(f"/courses/{cid}").get_data(as_text=True)
+    assert "bound" in page and "reset" in page
+    t.post(f"/courses/{cid}/students/6501/reset-device")       # Ann got a new phone
+    assert "6501" not in store.list_bindings(cid)
+    s3 = store.create_session(cid, "W3", 10)
+    phone_c = app.test_client()
+    assert checkin(phone_c, s3, "6501").status_code == 200      # re-binds to phone C
+    assert checkin(phone_a, s3, "6502").status_code == 409      # old phone A is free, but Ben is bound to B
 
 
 def test_late_status(ctx):
@@ -109,14 +145,24 @@ def test_dynamo_store():
         assert db.get_course(c["course_id"])["roster"] == {"1": "A"}
         s = db.create_session(c["course_id"], "S", 5)
         assert db.get_session(s["session_id"])["late_after_min"] == 5
-        db.add_checkin(s["session_id"], {"student_id": "1", "name": "A", "ts": 1, "status": "on-time"}, "d1")
-        with pytest.raises(DuplicateCheckin) as e:
-            db.add_checkin(s["session_id"], {"student_id": "1", "name": "A", "ts": 2, "status": "on-time"}, "d2")
+        rec = lambda sid_, ts: {"student_id": sid_, "name": "x", "ts": ts, "status": "on-time"}
+        db.add_checkin(s["session_id"], rec("1", 1), "d1")
+        with pytest.raises(CheckinRejected) as e:
+            db.add_checkin(s["session_id"], rec("1", 2), "d1")
         assert e.value.reason == "student"
-        with pytest.raises(DuplicateCheckin) as e:
-            db.add_checkin(s["session_id"], {"student_id": "2", "name": "B", "ts": 3, "status": "on-time"}, "d1")
-        assert e.value.reason == "device"
-        assert [r["student_id"] for r in db.list_checkins(s["session_id"])] == ["1"]
+        with pytest.raises(CheckinRejected) as e:
+            db.add_checkin(s["session_id"], rec("2", 3), "d1")
+        assert e.value.reason == "device_taken"
+        s2 = db.create_session(c["course_id"], "S2", 5)
+        with pytest.raises(CheckinRejected) as e:
+            db.add_checkin(s2["session_id"], rec("1", 4), "d2")
+        assert e.value.reason == "bound_elsewhere"
+        db.add_checkin(s2["session_id"], rec("1", 5), "d1")       # same pair again: ok
+        assert db.list_bindings(c["course_id"])["1"]["bound_at"] == 1  # bound_at kept
+        db.reset_binding(c["course_id"], "1")
+        assert db.list_bindings(c["course_id"]) == {}
+        db.add_checkin(s["session_id"], rec("2", 6), "d1")        # d1 is free again
+        assert [r["student_id"] for r in db.list_checkins(s["session_id"])] == ["1", "2"]
         db.close_session(s["session_id"])
         assert db.get_session(s["session_id"])["closed"] is True
-        assert len(db.list_sessions(c["course_id"])) == 1 and len(db.list_courses()) == 1
+        assert len(db.list_sessions(c["course_id"])) == 2 and len(db.list_courses()) == 1

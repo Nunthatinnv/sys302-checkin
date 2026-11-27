@@ -7,9 +7,17 @@ Two interchangeable backends:
 DynamoDB item layout (table name from TABLE_NAME, default "attendance"):
   pk="COURSE"            sk=<course_id>                 course (name, roster map, created_at)
   pk="COURSE#<cid>"      sk="SESSION#<sid>"             session (title, start_ts, late_after_min, secret, closed)
+  pk="COURSE#<cid>"      sk="BIND#<student_id>"         student -> device binding (device_id, bound_at)
+  pk="COURSE#<cid>"      sk="BINDDEV#<device_id>"       device -> student binding (student_id, bound_at)
   pk="SESSION#<sid>"     sk="META"                      lookup: session -> course_id
   pk="SESSION#<sid>"     sk="CHECKIN#<student_id>"      one check-in per student per session
-  pk="SESSION#<sid>"     sk="DEVICE#<device_id>"        one check-in per device per session
+
+Device binding (per course): the first check-in of a student ID pairs it with
+the device (a random token kept in the browser). After that the ID only works
+from that device, and that device only works for that ID, until the lecturer
+resets the pair. All three writes (check-in + both bindings) happen in one
+DynamoDB transaction, so the rules hold even when requests for the same
+student land on different EC2 instances at the same moment.
 
 The web tier keeps no state of its own, so any instance behind the load
 balancer can serve any request (needed for scaling and high availability).
@@ -29,12 +37,19 @@ def new_id(n: int = 6) -> str:
     return "".join(secrets.choice(ALPHABET) for _ in range(n))
 
 
-class DuplicateCheckin(Exception):
-    """reason is 'student' (ID already checked in) or 'device' (phone already used)."""
+class CheckinRejected(Exception):
+    """reason:
+    'student'         - this student ID already checked in to this session
+    'bound_elsewhere' - this student ID is bound to a different device in this course
+    'device_taken'    - this device is bound to a different student in this course
+    """
 
     def __init__(self, reason: str):
         super().__init__(reason)
         self.reason = reason
+
+
+DuplicateCheckin = CheckinRejected  # backwards-compatible name
 
 
 def _new_course(name: str, roster: dict) -> dict:
@@ -57,14 +72,17 @@ def _new_session(course_id: str, title: str, late_after_min: int) -> dict:
 class MemoryStore:
     def __init__(self):
         self._lock = threading.Lock()
-        self.courses: dict[str, dict] = {}
-        self.sessions: dict[str, dict] = {}
-        self.checkins: dict[str, dict[str, dict]] = {}
-        self.devices: dict[str, set] = {}
+        self.courses = {}
+        self.sessions = {}
+        self.checkins = {}        # session_id -> {student_id: record}
+        self.bind_student = {}    # course_id -> {student_id: {device_id, bound_at}}
+        self.bind_device = {}     # course_id -> {device_id: student_id}
 
     def create_course(self, name, roster):
         c = _new_course(name, roster)
         self.courses[c["course_id"]] = c
+        self.bind_student[c["course_id"]] = {}
+        self.bind_device[c["course_id"]] = {}
         return dict(c)
 
     def get_course(self, course_id):
@@ -78,7 +96,6 @@ class MemoryStore:
         s = _new_session(course_id, title, late_after_min)
         self.sessions[s["session_id"]] = s
         self.checkins[s["session_id"]] = {}
-        self.devices[s["session_id"]] = set()
         return dict(s)
 
     def get_session(self, session_id):
@@ -94,16 +111,31 @@ class MemoryStore:
             self.sessions[session_id]["closed"] = True
 
     def add_checkin(self, session_id, record, device_id):
+        cid = self.sessions[session_id]["course_id"]
+        sid_ = record["student_id"]
         with self._lock:
-            if record["student_id"] in self.checkins[session_id]:
-                raise DuplicateCheckin("student")
-            if device_id in self.devices[session_id]:
-                raise DuplicateCheckin("device")
-            self.checkins[session_id][record["student_id"]] = dict(record)
-            self.devices[session_id].add(device_id)
+            bs, bd = self.bind_student.setdefault(cid, {}), self.bind_device.setdefault(cid, {})
+            if sid_ in self.checkins[session_id]:
+                raise CheckinRejected("student")
+            if sid_ in bs and bs[sid_]["device_id"] != device_id:
+                raise CheckinRejected("bound_elsewhere")
+            if device_id in bd and bd[device_id] != sid_:
+                raise CheckinRejected("device_taken")
+            self.checkins[session_id][sid_] = dict(record)
+            bs.setdefault(sid_, {"device_id": device_id, "bound_at": record["ts"]})
+            bd.setdefault(device_id, sid_)
 
     def list_checkins(self, session_id):
         return sorted((dict(r) for r in self.checkins.get(session_id, {}).values()), key=lambda r: r["ts"])
+
+    def list_bindings(self, course_id):
+        return {k: dict(v) for k, v in self.bind_student.get(course_id, {}).items()}
+
+    def reset_binding(self, course_id, student_id):
+        with self._lock:
+            b = self.bind_student.get(course_id, {}).pop(student_id, None)
+            if b:
+                self.bind_device.get(course_id, {}).pop(b["device_id"], None)
 
 
 # --------------------------------------------------------------------------- dynamodb
@@ -127,7 +159,7 @@ class DynamoStore:
         import boto3
 
         self._ddb = boto3.resource("dynamodb", region_name=region)
-        self._client = self._ddb.meta.client
+        self._client = self._ddb.meta.client  # serializes plain Python values itself
         self._table = self._ddb.Table(table_name)
         self._table_name = table_name
 
@@ -190,37 +222,58 @@ class DynamoStore:
                 ExpressionAttributeValues={":t": True},
             )
 
-    # check-ins: both writes succeed together or not at all.
-    # (The resource's client serializes plain Python values itself.)
+    # check-in + device binding: one all-or-nothing transaction
     def add_checkin(self, session_id, record, device_id):
-        def put(item):
-            return {
-                "Put": {
-                    "TableName": self._table_name,
-                    "Item": item,
-                    "ConditionExpression": "attribute_not_exists(pk)",
-                }
-            }
-
-        pk = f"SESSION#{session_id}"
+        cid = record.get("course_id") or self.get_session(session_id)["course_id"]
+        student_id, now = record["student_id"], record["ts"]
+        cpk = f"COURSE#{cid}"
+        items = [
+            {"Put": {  # 0: one check-in per student per session
+                "TableName": self._table_name,
+                "Item": {"pk": f"SESSION#{session_id}", "sk": f"CHECKIN#{student_id}", **record},
+                "ConditionExpression": "attribute_not_exists(pk)",
+            }},
+            {"Update": {  # 1: student -> device (create, or must match)
+                "TableName": self._table_name,
+                "Key": {"pk": cpk, "sk": f"BIND#{student_id}"},
+                "UpdateExpression": "SET device_id = :d, bound_at = if_not_exists(bound_at, :t)",
+                "ConditionExpression": "attribute_not_exists(pk) OR device_id = :d",
+                "ExpressionAttributeValues": {":d": device_id, ":t": now},
+            }},
+            {"Update": {  # 2: device -> student (create, or must match)
+                "TableName": self._table_name,
+                "Key": {"pk": cpk, "sk": f"BINDDEV#{device_id}"},
+                "UpdateExpression": "SET student_id = :s, bound_at = if_not_exists(bound_at, :t)",
+                "ConditionExpression": "attribute_not_exists(pk) OR student_id = :s",
+                "ExpressionAttributeValues": {":s": student_id, ":t": now},
+            }},
+        ]
         try:
-            self._client.transact_write_items(
-                TransactItems=[
-                    put({"pk": pk, "sk": f"CHECKIN#{record['student_id']}", **record}),
-                    put({"pk": pk, "sk": f"DEVICE#{device_id}", "student_id": record["student_id"]}),
-                ]
-            )
+            self._client.transact_write_items(TransactItems=items)
         except self._client.exceptions.TransactionCanceledException as e:
-            reasons = e.response.get("CancellationReasons", [])
-            if reasons and reasons[0].get("Code") == "ConditionalCheckFailed":
-                raise DuplicateCheckin("student") from e
-            if len(reasons) > 1 and reasons[1].get("Code") == "ConditionalCheckFailed":
-                raise DuplicateCheckin("device") from e
+            codes = [r.get("Code") for r in e.response.get("CancellationReasons", [])]
+            for i, reason in enumerate(("student", "bound_elsewhere", "device_taken")):
+                if i < len(codes) and codes[i] == "ConditionalCheckFailed":
+                    raise CheckinRejected(reason) from e
             raise
 
     def list_checkins(self, session_id):
         rows = [_strip_keys(i) for i in self._query_all(f"SESSION#{session_id}", "CHECKIN#")]
         return sorted(rows, key=lambda r: r["ts"])
+
+    def list_bindings(self, course_id):
+        rows = self._query_all(f"COURSE#{course_id}", "BIND#")
+        return {r["sk"].split("#", 1)[1]: _strip_keys(r) for r in rows}
+
+    def reset_binding(self, course_id, student_id):
+        cpk = f"COURSE#{course_id}"
+        b = self._table.get_item(Key={"pk": cpk, "sk": f"BIND#{student_id}"}, ConsistentRead=True).get("Item")
+        if not b:
+            return
+        self._client.transact_write_items(TransactItems=[
+            {"Delete": {"TableName": self._table_name, "Key": {"pk": cpk, "sk": f"BIND#{student_id}"}}},
+            {"Delete": {"TableName": self._table_name, "Key": {"pk": cpk, "sk": f"BINDDEV#{b['device_id']}"}}},
+        ])
 
 
 def make_store():

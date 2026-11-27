@@ -73,3 +73,10 @@ td.mark.absent { color: #cbd5e1; }
 .chip { background: #fee2e2; color: var(--bad); padding: .2rem .6rem; border-radius: 99px; font-size: .85rem; }
 .big-icon { font-size: 3rem; width: 4.5rem; height: 4.5rem; line-height: 4.5rem; border-radius: 50%; margin: 0 auto .5rem; color: #fff; }
 .big-icon.good { background: var(--good); } .big-icon.bad { background: var(--bad); }
+
+.inline-form { display: inline; margin-left: .4rem; }
+button.link { background: none; color: var(--accent); padding: 0; font-weight: 500; font-size: inherit; text-decoration: underline; }
+.ghost-btn { background: transparent; color: var(--accent); border: 1px solid var(--accent); }
+.spot { border-color: var(--warn); background: #fffbeb; }
+.spot-list { display: flex; flex-wrap: wrap; gap: 1rem; }
+.spot-name { font-size: 1.8rem; font-weight: 700; padding: .4rem 1rem; background: #fff; border: 1px solid var(--line); border-radius: 10px; }

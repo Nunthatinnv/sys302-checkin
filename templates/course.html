@@ -38,12 +38,12 @@
   </table>
 </section>
 
-<section class="card">
+<section class="card" id="students">
   <h2>Students</h2>
   <table>
     <thead><tr><th>ID</th><th>Name</th>
       {% for s in sessions %}<th title="{{ s.title }}">S{{ loop.index }}</th>{% endfor %}
-      <th>Rate</th></tr></thead>
+      <th>Rate</th><th>Device</th></tr></thead>
     <tbody>
     {% for st in students %}
       <tr class="{{ 'warn' if sessions and st.rate < 80 else '' }}">
@@ -54,12 +54,22 @@
           <td class="mark {{ m or 'absent' }}">{{ 'P' if m == 'on-time' else ('L' if m == 'late' else '·') }}</td>
         {% endfor %}
         <td>{{ '%.0f'|format(st.rate) }}%</td>
+        <td class="small">
+          {% if st.bound_at %}
+            <span class="muted">bound {{ st.bound_at|datetime }}</span>
+            <form method="post" action="{{ url_for('reset_device', cid=course.course_id, student_id=st.student_id) }}" class="inline-form"
+                  onsubmit="return confirm('Reset device for {{ st.student_id }}? Their next check-in will register a new phone.');">
+              <button class="link">reset</button>
+            </form>
+          {% else %}<span class="muted">—</span>{% endif %}
+        </td>
       </tr>
     {% else %}
       <tr><td colspan="3" class="muted">No students yet.</td></tr>
     {% endfor %}
     </tbody>
   </table>
-  <p class="muted small">P = on time · L = late · · = absent. Rows under 80% are highlighted.</p>
+  <p class="muted small">P = on time · L = late · · = absent. Rows under 80% are highlighted.
+  Device: each student ID is paired with the phone used for its first check-in in this course; reset it if a student changes phones.</p>
 </section>
 {% endblock %}
